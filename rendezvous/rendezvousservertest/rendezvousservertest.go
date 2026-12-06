@@ -7,14 +7,12 @@ import (
 	"io"
 	"log"
 	"math"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -174,17 +172,22 @@ func (ts *TestServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.Close()
 
-	var sendMu sync.Mutex
+	var (
+		sendMu   sync.Mutex
+		sendDead bool
+	)
 	sendMsg := func(msg interface{}) {
 		prepareServerMsg(msg)
 		sendMu.Lock()
 		defer sendMu.Unlock()
-		err := c.WriteJSON(msg)
-		if errors.Is(err, net.ErrClosed) || errors.Is(err, websocket.ErrCloseSent) ||
-			errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
+		if sendDead {
 			return
-		} else if err != nil {
-			panic(err)
+		}
+		// Any write error means the client is gone (closed, reset, or
+		// dropped without a close frame; the error varies by OS). Stop
+		// writing to it: the read loop sees the disconnect and cleans up.
+		if err := c.WriteJSON(msg); err != nil {
+			sendDead = true
 		}
 	}
 
@@ -213,12 +216,18 @@ func (ts *TestServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	var sideID string
 	var openMailbox *mailbox
+	var openMsgChan chan mboxMsg
 
 	defer func() {
-		if sideID != "" && openMailbox != nil {
+		if openMailbox != nil {
 			openMailbox.Lock()
-			delete(openMailbox.clients, sideID)
+			if openMailbox.clients[sideID] == openMsgChan {
+				delete(openMailbox.clients, sideID)
+			}
 			openMailbox.Unlock()
+			// mailbox.Add only sends under the lock, so no send can
+			// follow the delete: closing ends the forwarding goroutine.
+			close(openMsgChan)
 		}
 	}()
 
@@ -377,6 +386,7 @@ func (ts *TestServer) handleWS(w http.ResponseWriter, r *http.Request) {
 			}()
 
 			openMailbox = mbox
+			openMsgChan = msgChan
 		case *msgs.Release:
 			ackMsg(m.ID)
 
