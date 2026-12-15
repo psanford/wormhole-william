@@ -119,6 +119,10 @@ func openAndUnmarshal(v interface{}, mb rendezvous.MailboxEvent, sharedKey []byt
 		return err
 	}
 
+	if len(nonceAndSealedMsg) < crypto.NonceSize {
+		return errDecryptFailed
+	}
+
 	nonce, sealedMsg := splitNonce(nonceAndSealedMsg)
 
 	var openKey [32]byte

@@ -905,6 +905,12 @@ func TestDontHangOnDuplicateAddressHints(t *testing.T) {
 	}
 }
 
+func FuzzOpenAndUnmarshall(f *testing.F) {
+	f.Fuzz(func(t *testing.T, s string) {
+		openAndUnmarshal(nil, rendezvous.MailboxEvent{Body: s}, nil)
+	})
+}
+
 type testRelayServer struct {
 	l       net.Listener
 	addr    string
